@@ -16,8 +16,9 @@ public class BiddingBot {
     private static final int TARGET_CATEGORY_INDEX = 4;
 
     private static final long ASSUMED_DECISIVE_ROUNDS = 120_000L;
-    private static final double TARGET_SPEND_FRACTION = 0.33;
-    private static final double RESERVE_FRACTION = 0.02;
+    private static final double OFFICIAL_FLOOR_FRACTION = 0.30;
+    private static final double TARGET_SPEND_FRACTION = 0.34;
+    private static final double RESERVE_FRACTION = 0.01;
     private static final double SUBSCRIBED_BONUS = 0.17;
     private static final double MIN_CONTEXT_WEIGHT = 0.161;
 
@@ -301,34 +302,95 @@ public class BiddingBot {
         return clamp(missingSpend / (initialBudget * 0.06), -1.0, 1.25);
     }
 
-    private double baseBidFraction(int estimatedValue) {
+    private double floorUrgency() {
+        long floorSpend = (long) (initialBudget * OFFICIAL_FLOOR_FRACTION);
+        long missing = floorSpend - spentByWins;
+        if (missing <= 0L) {
+            return 0.0;
+        }
+        return clamp(missing / (double) floorSpend, 0.0, 1.0);
+    }
+
+    private double floorChaseBidFraction(int estimatedValue) {
+        if (estimatedValue >= 55) {
+            return 1.34;
+        }
+        if (estimatedValue >= 48) {
+            return 1.28;
+        }
         if (estimatedValue >= 40) {
-            return 0.72;
+            return 1.20;
         }
         if (estimatedValue >= 32) {
-            return 0.64;
+            return 1.08;
         }
         if (estimatedValue >= 25) {
-            return 0.56;
+            return 0.98;
+        }
+        if (estimatedValue >= 19) {
+            return 0.90;
+        }
+        if (estimatedValue >= 14) {
+            return 0.78;
+        }
+        if (estimatedValue >= 10) {
+            return 0.64;
+        }
+        if (estimatedValue >= 7) {
+            return 0.44;
+        }
+        if (estimatedValue >= 5) {
+            return 0.28;
+        }
+        return 0.0;
+    }
+
+    private double profitBidFraction(int estimatedValue) {
+        if (estimatedValue >= 55) {
+            return 0.88;
+        }
+        if (estimatedValue >= 48) {
+            return 0.82;
+        }
+        if (estimatedValue >= 40) {
+            return 0.76;
+        }
+        if (estimatedValue >= 32) {
+            return 0.68;
+        }
+        if (estimatedValue >= 25) {
+            return 0.58;
         }
         if (estimatedValue >= 19) {
             return 0.48;
         }
         if (estimatedValue >= 14) {
-            return 0.40;
+            return 0.38;
         }
         if (estimatedValue >= 10) {
-            return 0.30;
+            return 0.28;
         }
         if (estimatedValue >= 7) {
-            return 0.18;
+            return 0.16;
         }
         return 0.0;
     }
 
-    private long openingBid(long maxBid, int estimatedValue, double pacePressure) {
+    private long openingBid(long maxBid, int estimatedValue, double pacePressure, boolean chasingFloor) {
         if (maxBid <= 1L) {
             return maxBid;
+        }
+        if (chasingFloor && estimatedValue >= 32) {
+            return Math.min(maxBid, 5L);
+        }
+        if (chasingFloor && estimatedValue >= 24) {
+            return Math.min(maxBid, 3L);
+        }
+        if (chasingFloor && estimatedValue >= 18 && pacePressure > 0.75) {
+            return Math.min(maxBid, 3L);
+        }
+        if (chasingFloor && estimatedValue >= 14) {
+            return Math.min(maxBid, 2L);
         }
         if (estimatedValue >= 28 && pacePressure > 0.65) {
             return Math.min(maxBid, 3L);
@@ -352,14 +414,18 @@ public class BiddingBot {
 
         int estimatedValue = estimateValue(impression);
         double pressure = pacePressure();
-        double bidFraction = baseBidFraction(estimatedValue);
+        double urgency = floorUrgency();
+        boolean chasingFloor = spentByWins < (long) (initialBudget * OFFICIAL_FLOOR_FRACTION);
+        double bidFraction = chasingFloor
+                ? floorChaseBidFraction(estimatedValue)
+                : profitBidFraction(estimatedValue);
 
-        bidFraction += pressure > 0.0 ? 0.08 * pressure : 0.05 * pressure;
+        bidFraction += pressure > 0.0 ? 0.12 * pressure : 0.05 * pressure;
         bidFraction *= aggression;
 
-        if (recentEfficiency < 0.35) {
+        if (!chasingFloor && recentEfficiency < 0.35) {
             bidFraction -= 0.08;
-        } else if (recentEfficiency < 0.50) {
+        } else if (!chasingFloor && recentEfficiency < 0.50) {
             bidFraction -= 0.03;
         } else if (recentEfficiency > 0.75 && spentByWins < (long) (initialBudget * TARGET_SPEND_FRACTION)) {
             bidFraction += 0.04;
@@ -368,19 +434,54 @@ public class BiddingBot {
         if (estimatedValue >= 24 && pressure > 0.5) {
             bidFraction += 0.03;
         }
+        if (chasingFloor && estimatedValue >= 40) {
+            bidFraction += 0.12;
+        } else if (chasingFloor && estimatedValue >= 30) {
+            bidFraction += 0.08;
+        } else if (chasingFloor && estimatedValue >= 22) {
+            bidFraction += 0.04;
+        }
+        if (chasingFloor && estimatedValue >= 18) {
+            bidFraction += 0.18 * urgency;
+        } else if (chasingFloor && estimatedValue >= 10) {
+            bidFraction += 0.12 * urgency;
+        } else if (chasingFloor && estimatedValue >= 7) {
+            bidFraction += 0.08 * urgency;
+        }
+        if (chasingFloor && estimatedValue >= 18) {
+            bidFraction += 0.08;
+        }
+        if (chasingFloor && estimatedValue >= 10) {
+            bidFraction += 0.06;
+        }
+        if (chasingFloor && pressure > 0.85 && estimatedValue >= 12) {
+            bidFraction += 0.10;
+        }
+        if (chasingFloor && pressure > 0.95 && estimatedValue >= 7) {
+            bidFraction += 0.12;
+        }
 
-        bidFraction = clamp(bidFraction, 0.0, 0.78);
+        bidFraction = clamp(bidFraction, 0.0, chasingFloor ? 1.55 : 0.80);
         long maxBid = Math.min(spendable, (long) Math.floor(estimatedValue * bidFraction));
+        if (chasingFloor && estimatedValue >= 36) {
+            maxBid = Math.min(spendable, maxBid + 10L);
+        } else if (chasingFloor && estimatedValue >= 24) {
+            maxBid = Math.min(spendable, maxBid + 6L);
+        } else if (chasingFloor && estimatedValue >= 14) {
+            maxBid = Math.min(spendable, maxBid + 3L);
+        }
 
         if (maxBid <= 0L) {
-            if (pressure > 0.95 && estimatedValue >= 12) {
+            if (chasingFloor && estimatedValue >= 7) {
+                maxBid = Math.min(spendable, estimatedValue >= 12 ? 4L : 2L);
+            } else if (pressure > 0.95 && estimatedValue >= 10) {
                 maxBid = Math.min(spendable, 2L);
             } else {
                 return "0 0";
             }
         }
 
-        long startBid = openingBid(maxBid, estimatedValue, pressure);
+        long startBid = openingBid(maxBid, estimatedValue, pressure, chasingFloor);
         return startBid + " " + maxBid;
     }
 
@@ -396,9 +497,9 @@ public class BiddingBot {
 
         if (spent > 0L) {
             recentEfficiency = (double) points / (double) spent;
-            if (recentEfficiency < 0.30) {
+            if (recentEfficiency < 0.24) {
                 aggression *= 0.90;
-            } else if (recentEfficiency < 0.45) {
+            } else if (recentEfficiency < 0.35) {
                 aggression *= 0.96;
             } else if (recentEfficiency > 0.80 && spentByWins < (long) (initialBudget * TARGET_SPEND_FRACTION)) {
                 aggression *= 1.06;
@@ -407,6 +508,10 @@ public class BiddingBot {
             }
         } else if (pacePressure() > 0.50) {
             aggression *= 1.06;
+        }
+
+        if (spentByWins < (long) (initialBudget * OFFICIAL_FLOOR_FRACTION) && pacePressure() > 0.65) {
+            aggression *= 1.08;
         }
 
         aggression = clamp(aggression, 0.70, 1.30);
